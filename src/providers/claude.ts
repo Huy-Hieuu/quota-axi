@@ -38,6 +38,11 @@ import {
   type ClaudeSwapAccount,
 } from "./claude-swap.js";
 import { execFileText } from "../lib/process.js";
+import {
+  ompEnabled,
+  readOmpClaudeAccounts,
+  type OmpClaudeAccount,
+} from "./omp-claude.js";
 import { listRunningCommandLines } from "../lib/running-processes.js";
 import { redactSecret } from "../lib/secret.js";
 import { clampPercent, nowIso, retryAfterToIso } from "../lib/time.js";
@@ -90,7 +95,7 @@ const FIVE_HOURS_SECONDS = 18_000;
 const SEVEN_DAYS_SECONDS = 604_800;
 
 type ClaudeCredentials = {
-  source: "env" | "oauth-file" | "keychain";
+  source: "env" | "oauth-file" | "keychain" | "omp";
   accessToken: string;
   plan?: string;
   expiresAt?: number;
@@ -213,6 +218,7 @@ type ClaudeLane = {
 const SELECTED_LANE: ClaudeLane = { envEligible: true };
 
 /**
+ * Read-only omp exports may fill missing claude-swap slots by email.
  * Opt-in lanes: one per claude-swap account under `QUOTA_AXI_CLAUDE_SWAP`,
  * which takes precedence, else profile lanes from `QUOTA_AXI_CLAUDE_PROFILES`.
  * Unset or blank, there is nothing to discover and Claude keeps its single
@@ -227,42 +233,80 @@ async function discoverClaudeAccounts(
   options?: ProviderOptions,
   operation?: "quota" | "auth",
 ): Promise<ProviderAccount[] | undefined> {
-  if (claudeSwapEnabled()) {
-    if (!options || operation !== "quota") return undefined;
-    if (!options.refreshCredentials)
-      return [claudeSwapUnavailableAccount("claude_swap_refresh_disabled")];
-    let accounts: ClaudeSwapAccount[];
+  if (options && operation === "quota" && ompEnabled()) {
+    let ompAccounts: OmpClaudeAccount[];
     try {
-      accounts = await readClaudeSwapAccounts();
+      ompAccounts = await readOmpClaudeAccounts();
     } catch (error) {
+      const existing = await discoverClaudeAccountsWithoutOmp(
+        options,
+        operation,
+      );
+      const code =
+        error instanceof Error && error.message === "omp_export_malformed"
+          ? "omp_export_malformed"
+          : "omp_export_failed";
       return [
-        claudeSwapUnavailableAccount(
-          claudeSwapReadError(error),
-          error instanceof Error &&
-            error.cause === CLAUDE_SWAP_EXECUTABLE_REMEDY
-            ? CLAUDE_SWAP_EXECUTABLE_REMEDY
-            : undefined,
+        ...(existing ?? [{ accountKey: "default", fetchQuota, inspectAuth }]),
+        ompUnavailableAccount(code),
+      ];
+    }
+    if (ompAccounts.length > 0) {
+      if (!claudeSwapEnabled())
+        return ompAccounts.map((account) => ompProviderAccount(account));
+      const existing = await discoverClaudeSwapAccounts(options);
+      const byEmail = new Map<string, ProviderAccount>();
+      const priorities = new Map<string, number>();
+      const ompByEmail = new Map(
+        ompAccounts.map((account) => [account.email, account]),
+      );
+      const unmatched = new Map(
+        ompAccounts.map((account) => [account.email, account]),
+      );
+      for (const lane of existing) {
+        // Reading the already-collected cswap result never sends another request.
+        const reading = await lane.fetchQuota(options);
+        if (!reading) continue;
+        const email = reading?.account?.email?.trim().toLowerCase();
+        if (!email) {
+          byEmail.set(lane.accountKey, lane);
+          continue;
+        }
+        const omp = ompByEmail.get(email);
+        const fallback =
+          omp &&
+          /^claude_swap_(?:no_credentials|relogin_required|token_expired|foreign_credential|keychain_unavailable|api_key)$/.test(
+            reading.state.error ?? "",
+          );
+        const candidate = fallback
+          ? ompProviderAccount(omp, lane.accountKey)
+          : lane;
+        const priority =
+          reading.state.status === "fresh" ? 3 : fallback ? 1 : 2;
+        if (priority > (priorities.get(email) ?? -1)) {
+          byEmail.set(email, candidate);
+          priorities.set(email, priority);
+        }
+        unmatched.delete(email);
+      }
+      return [
+        ...byEmail.values(),
+        ...[...unmatched.values()].map((account) =>
+          ompProviderAccount(account),
         ),
       ];
     }
-    return accounts.map(
-      (account): ProviderAccount => ({
-        accountKey: account.accountKey,
-        fetchQuota: async () => claudeSwapQuota(account),
-        inspectAuth: async () => ({
-          provider: "claude",
-          sources: [
-            account.usageStatus === "ok"
-              ? { source: CLAUDE_SWAP_SOURCE, status: "available" }
-              : {
-                  source: CLAUDE_SWAP_SOURCE,
-                  status: "error",
-                  error: claudeSwapError(account),
-                },
-          ],
-        }),
-      }),
-    );
+  }
+  return discoverClaudeAccountsWithoutOmp(options, operation);
+}
+
+async function discoverClaudeAccountsWithoutOmp(
+  options?: ProviderOptions,
+  operation?: "quota" | "auth",
+): Promise<ProviderAccount[] | undefined> {
+  if (claudeSwapEnabled()) {
+    if (!options || operation !== "quota") return undefined;
+    return discoverClaudeSwapAccounts(options);
   }
   const listed = claudeListedProfiles();
   if (!listed) return undefined;
@@ -312,6 +356,130 @@ async function discoverClaudeAccounts(
         ),
     };
   });
+}
+
+async function discoverClaudeSwapAccounts(
+  options: ProviderOptions,
+): Promise<ProviderAccount[]> {
+  if (!options.refreshCredentials)
+    return [claudeSwapUnavailableAccount("claude_swap_refresh_disabled")];
+  let accounts: ClaudeSwapAccount[];
+  try {
+    accounts = await readClaudeSwapAccounts();
+  } catch (error) {
+    return [
+      claudeSwapUnavailableAccount(
+        claudeSwapReadError(error),
+        error instanceof Error && error.cause === CLAUDE_SWAP_EXECUTABLE_REMEDY
+          ? CLAUDE_SWAP_EXECUTABLE_REMEDY
+          : undefined,
+      ),
+    ];
+  }
+  return accounts.map(
+    (account): ProviderAccount => ({
+      accountKey: account.accountKey,
+      fetchQuota: async () => claudeSwapQuota(account),
+      inspectAuth: async () => ({
+        provider: "claude",
+        sources: [
+          account.usageStatus === "ok"
+            ? { source: CLAUDE_SWAP_SOURCE, status: "available" }
+            : {
+                source: CLAUDE_SWAP_SOURCE,
+                status: "error",
+                error: claudeSwapError(account),
+              },
+        ],
+      }),
+    }),
+  );
+}
+
+function ompUnavailableAccount(error: string): ProviderAccount {
+  return {
+    accountKey: "omp:unavailable",
+    fetchQuota: async () => ompFailure(error),
+    inspectAuth: async () => ({ provider: "claude", sources: [] }),
+  };
+}
+
+function ompFailure(error: string, retryAfter?: string): ProviderQuota {
+  const failure = failedProvider({
+    provider: "claude",
+    label: "Claude",
+    status: error === "omp_usage_rate_limited" ? "rate_limited" : "unavailable",
+    retryAfter,
+    error,
+    sourcesTried: ["omp"],
+    attempts: [
+      { source: "omp", status: "failed", error, credentialPresent: true },
+    ],
+  });
+  if (
+    error === "omp_credentials_expired" ||
+    error === "omp_credentials_rejected"
+  )
+    failure.state = {
+      ...failure.state,
+      ...(error === "omp_credentials_expired"
+        ? { reason: "credentials_expired" as const }
+        : {}),
+      remedyCommand: "omp",
+    };
+  return failure;
+}
+
+function ompProviderAccount(
+  account: OmpClaudeAccount,
+  accountKey = account.accountKey,
+): ProviderAccount {
+  return {
+    accountKey,
+    fetchQuota: async () => {
+      const identity: ClaudeAccount = {
+        email: account.email,
+        identityStatus: "unverified",
+      };
+      if (account.expiresAt <= Date.now())
+        return { ...ompFailure("omp_credentials_expired"), account: identity };
+      try {
+        const quota = await fetchOauthUsage(
+          {
+            source: "omp",
+            accessToken: account.accessToken,
+            expiresAt: account.expiresAt,
+          },
+          false,
+        );
+        return successProvider({
+          provider: "claude",
+          label: "Claude",
+          source: "oauth",
+          windows: quota.windows,
+          refreshedAt: quota.refreshedAt,
+          account: identity,
+          sourcesTried: ["omp"],
+          attempts: [{ source: "omp", status: "success" }],
+        });
+      } catch (error) {
+        const code =
+          error instanceof ClaudeFailure && error.definitiveAuth
+            ? "omp_credentials_rejected"
+            : error instanceof ClaudeFailure && error.status === "rate_limited"
+              ? "omp_usage_rate_limited"
+              : "omp_usage_unavailable";
+        return {
+          ...ompFailure(
+            code,
+            error instanceof ClaudeFailure ? error.retryAfter : undefined,
+          ),
+          account: identity,
+        };
+      }
+    },
+    inspectAuth: async () => ({ provider: "claude", sources: [] }),
+  };
 }
 
 /**
@@ -1955,7 +2123,10 @@ function hasRefreshToken(oauth: Record<string, unknown>): boolean {
   );
 }
 
-async function fetchOauthUsage(credentials: ClaudeCredentials): Promise<{
+async function fetchOauthUsage(
+  credentials: ClaudeCredentials,
+  includeIdentity = true,
+): Promise<{
   plan?: string;
   account?: ProviderQuota["account"];
   organizationId?: string;
@@ -1982,6 +2153,7 @@ async function fetchOauthUsage(credentials: ClaudeCredentials): Promise<{
       credentials.plan,
     );
     if (!quota) throw new Error("Claude quota unavailable");
+    if (!includeIdentity) return quota;
     const identity = await fetchOauthProfile(credentials);
     return {
       ...quota,

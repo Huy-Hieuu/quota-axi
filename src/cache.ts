@@ -16,6 +16,7 @@ import { museReadingContextId } from "./providers/muse-cache-context.js";
 import { zaiReadingContextId } from "./providers/zai-cache-context.js";
 import { copilotGithubHost } from "./providers/copilot-host.js";
 import { isPiCodexSource } from "./providers/pi-codex-credential.js";
+import { ompEnabled } from "./providers/omp-claude.js";
 import { fetchLockPath, withLockSync } from "./lib/fetch-lock.js";
 import { inputsDigest, type TracedInputs } from "./lib/input-trace.js";
 import { reuseContextId } from "./lib/reuse-context.js";
@@ -768,12 +769,17 @@ function reuseStampsFor(
 
 function isCacheExcluded(provider: ProviderQuota): boolean {
   return (
-    (provider.provider === "claude" || provider.provider === "copilot") &&
-    provider.source === "cli"
+    ((provider.provider === "claude" || provider.provider === "copilot") &&
+      provider.source === "cli") ||
+    (provider.provider === "claude" &&
+      provider.state.sourcesTried?.includes("omp") === true)
   );
 }
 
 function excludeFromFreshReuse(provider: ProviderId): boolean {
+  // An earlier empty export must not hide a later omp login: its store is
+  // owned by the CLI and is not among the native lane's traced inputs.
+  if (provider === "claude" && ompEnabled()) return true;
   // Muse Keychain and Higgsfield CLI logins are not traced files, and the
   // Higgsfield status payload we already fetch has no stable non-email
   // account discriminator, so --max-age must never serve another seat's

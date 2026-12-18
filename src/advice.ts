@@ -382,6 +382,11 @@ function isPromptBlockedKeychainAttempt(attempt: SourceAttempt): boolean {
 }
 
 function providerHelpLines(provider: ProviderQuota): string[] {
+  if (provider.provider === "claude" && provider.state.remedyCommand === "omp")
+    return [
+      `Tell your user: use \`omp\` once with the Claude account ${provider.accountKey ?? "default"} so omp can refresh its login, then run quota-axi again. quota-axi never refreshes omp credentials.`,
+    ];
+
   if (hasKeychainAccessAdvice(provider))
     return [keychainAccessHelpLine(provider)];
   if (hasGrokTokenRefreshAdvice(provider)) return [grokTokenRefreshHelpLine()];
