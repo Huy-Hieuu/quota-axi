@@ -136,9 +136,9 @@ async function quota(
 describe.skipIf(process.platform === "win32")(
   "omp Claude account lanes",
   () => {
-    it("does not run omp without the explicit opt-in", async () => {
+    it("does not run omp when QUOTA_AXI_OMP disables it", async () => {
       omp();
-      for (const value of [undefined, "", "0", "false", "yes"]) {
+      for (const value of ["0", "false", " FALSE "]) {
         vi.stubEnv("QUOTA_AXI_OMP", value);
         const report = await quota(["--no-credential-refresh"]);
         expect(report.providers).toHaveLength(1);
@@ -147,7 +147,20 @@ describe.skipIf(process.platform === "win32")(
       expect(existsSync(join(home, "omp-ran"))).toBe(false);
     });
 
-    it("reads omp-only accounts without refresh and sends only the access bearer", async () => {
+    it.each([undefined, "", "yes", "1", "true"])(
+      "enables omp unless explicitly disabled (%s)",
+      async (value) => {
+        omp();
+        vi.stubEnv("QUOTA_AXI_OMP", value);
+        expect(
+          (await quota(["--no-credential-refresh"])).providers[0].state
+            .sourcesTried,
+        ).toEqual(["omp"]);
+        expect(existsSync(join(home, "omp-ran"))).toBe(true);
+      },
+    );
+
+    it("reads omp-only accounts by default without refresh and sends only the access bearer", async () => {
       omp([
         login(),
         login("personal@example.invalid"),
@@ -156,7 +169,6 @@ describe.skipIf(process.platform === "win32")(
           credential: { type: "oauth", access: "other-secret" },
         },
       ]);
-      vi.stubEnv("QUOTA_AXI_OMP", "true");
       const report = await quota(["--no-credential-refresh"]);
       expect(report.providers.map((p) => p.account?.email)).toEqual([
         "team@example.invalid",
@@ -195,7 +207,6 @@ describe.skipIf(process.platform === "win32")(
         swapRow("only-cswap@example.invalid"),
         swapRow("personal@example.invalid", "no_credentials", "org-2"),
       ]);
-      vi.stubEnv("QUOTA_AXI_OMP", "1");
       const report = await quota();
       expect(
         report.providers.map((p) => [
@@ -223,14 +234,12 @@ describe.skipIf(process.platform === "win32")(
     ])("fills the explicit cswap %s credential failure", async (status) => {
       omp();
       cswap([swapRow("team@example.invalid", status)]);
-      vi.stubEnv("QUOTA_AXI_OMP", "1");
       expect((await quota()).providers[0].state.sourcesTried).toEqual(["omp"]);
     });
 
     it("keeps cswap precedence on an inconclusive usage failure", async () => {
       omp();
       cswap([swapRow("team@example.invalid", "unavailable")]);
-      vi.stubEnv("QUOTA_AXI_OMP", "1");
       expect((await quota()).providers[0].state.error).toBe(
         "claude_swap_unavailable",
       );
@@ -239,7 +248,6 @@ describe.skipIf(process.platform === "win32")(
 
     it("reports expired omp tokens as attention and never refreshes or sends them", async () => {
       omp([login("team@example.invalid", Date.now() - 1)]);
-      vi.stubEnv("QUOTA_AXI_OMP", "1");
       const report = await quota();
       expect(report.providers[0]).toMatchObject({
         account: { email: "team@example.invalid" },
@@ -261,7 +269,6 @@ describe.skipIf(process.platform === "win32")(
 
     it("reports rejected tokens without refresh or a sign-out assertion", async () => {
       omp();
-      vi.stubEnv("QUOTA_AXI_OMP", "1");
       vi.mocked(fetch).mockResolvedValue(
         new Response("secret body", { status: 401 }),
       );
@@ -277,7 +284,6 @@ describe.skipIf(process.platform === "win32")(
 
     it("preserves vendor rate-limit evidence without trying another credential", async () => {
       omp();
-      vi.stubEnv("QUOTA_AXI_OMP", "1");
       vi.mocked(fetch).mockResolvedValue(
         new Response("", { status: 429, headers: { "retry-after": "60" } }),
       );
@@ -295,7 +301,6 @@ describe.skipIf(process.platform === "win32")(
         const entry = login();
         entry.credential.access = token;
         omp([entry]);
-        vi.stubEnv("QUOTA_AXI_OMP", "1");
         const report = await quota(["--no-credential-refresh"]);
         expect(report.providers[1].state.error).toBe("omp_export_malformed");
         expect(report.providers[1].attempts?.[0].credentialPresent).toBe(true);
@@ -314,9 +319,9 @@ describe.skipIf(process.platform === "win32")(
     it("keeps native and cswap byte-identical when omp is absent or has no Claude credentials", async () => {
       for (const swap of [false, true]) {
         if (swap) cswap([swapRow("team@example.invalid")]);
-        vi.stubEnv("QUOTA_AXI_OMP", undefined);
+        vi.stubEnv("QUOTA_AXI_OMP", "0");
         const baseline = await quota(["--no-credential-refresh"]);
-        vi.stubEnv("QUOTA_AXI_OMP", "1");
+        vi.stubEnv("QUOTA_AXI_OMP", undefined);
         expect(await quota(["--no-credential-refresh"])).toEqual(baseline);
         omp([
           {
@@ -331,7 +336,6 @@ describe.skipIf(process.platform === "win32")(
 
     it("sanitizes export failures while retaining the existing native lane", async () => {
       command("omp", "auth export", access + refresh, 1);
-      vi.stubEnv("QUOTA_AXI_OMP", "1");
       const report = await quota(["--no-credential-refresh"]);
       expect(report.providers).toHaveLength(2);
       expect(report.providers[0].windows).not.toHaveLength(0);
@@ -345,7 +349,6 @@ describe.skipIf(process.platform === "win32")(
       JSON.stringify({ version: 1, credentials: [login(" ")] }),
     ])("bounds malformed exports to a source failure", async (stdout) => {
       command("omp", "auth export", stdout);
-      vi.stubEnv("QUOTA_AXI_OMP", "1");
       expect(
         (await quota(["--no-credential-refresh"])).providers[1].state.error,
       ).toMatch(/^omp_export_(failed|malformed)$/);
@@ -353,7 +356,6 @@ describe.skipIf(process.platform === "win32")(
 
     it("never exports for auth or profile-only reads", async () => {
       omp();
-      vi.stubEnv("QUOTA_AXI_OMP", "1");
       vi.stubEnv("CLAUDE_CONFIG_DIR", join(home, ".claude"));
       const { authCommand } = await import("../src/commands.js");
       await authCommand(["--provider", "claude", "--json"], undefined);
@@ -363,7 +365,6 @@ describe.skipIf(process.platform === "win32")(
 
     it("deduplicates omp emails, never caches exports and never reuses old omp quota", async () => {
       omp([login("TEAM@example.invalid", Date.now() - 1), login()]);
-      vi.stubEnv("QUOTA_AXI_OMP", "1");
       expect((await quota(["--max-age", "300"])).providers).toHaveLength(1);
       omp([login("team@example.invalid", Date.now() - 1)]);
       expect((await quota(["--max-age", "300"])).providers[0].state.error).toBe(
@@ -385,7 +386,6 @@ describe.skipIf(process.platform === "win32")(
 
     it("discovers a newly added omp login after an earlier empty export, even with max-age", async () => {
       omp([]);
-      vi.stubEnv("QUOTA_AXI_OMP", "1");
       expect(
         (await quota(["--max-age", "300", "--no-credential-refresh"]))
           .providers[0].state.sourcesTried,

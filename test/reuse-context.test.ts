@@ -180,6 +180,7 @@ async function reusedAfter(
     PATH: "",
     XDG_CACHE_HOME: join(root, "cache"),
     CLAUDE_CONFIG_DIR: configDir,
+    QUOTA_AXI_OMP: "0",
   };
   const read = async () =>
     (
