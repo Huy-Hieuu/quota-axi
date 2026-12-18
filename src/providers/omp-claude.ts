@@ -11,7 +11,7 @@ export type OmpClaudeAccount = {
 
 export function ompEnabled(env = process.env): boolean {
   const value = env.QUOTA_AXI_OMP?.trim().toLowerCase();
-  return value === "1" || value === "true";
+  return value !== "0" && value !== "false";
 }
 
 /** Export only: never ask omp to renew or change its rotating credentials. */

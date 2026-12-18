@@ -218,11 +218,10 @@ type ClaudeLane = {
 const SELECTED_LANE: ClaudeLane = { envEligible: true };
 
 /**
- * Read-only omp exports may fill missing claude-swap slots by email.
+ * Default read-only omp exports may fill missing claude-swap slots by email.
  * Opt-in lanes: one per claude-swap account under `QUOTA_AXI_CLAUDE_SWAP`,
  * which takes precedence, else profile lanes from `QUOTA_AXI_CLAUDE_PROFILES`.
- * Unset or blank, there is nothing to discover and Claude keeps its single
- * selected lane, unchanged.
+ * Without omp accounts or either opt-in, Claude keeps its single selected lane.
  *
  * Each lane reads only its own store. Only the process-selected lane consults
  * the environment token and may delegate a refresh; a sibling lane is
