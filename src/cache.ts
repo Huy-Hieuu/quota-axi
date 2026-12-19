@@ -926,6 +926,7 @@ function toCacheProvider(provider: ProviderQuota): CachedProvider | undefined {
       plan: provider.plan,
       windows: provider.windows,
       credits: provider.credits,
+      resetBank: provider.resetBank,
       jobs: provider.jobs,
       state: {
         status: provider.state.status,
@@ -1113,6 +1114,8 @@ function normalizeCachedProvider(
   if (untrustedWindowIds)
     snapshot.state.untrustedWindowIds = untrustedWindowIds;
   if (credits) snapshot.credits = credits;
+  const resetBank = normalizeCachedResetBank(data.resetBank);
+  if (resetBank) snapshot.resetBank = resetBank;
   const subscription = stringValue(data.subscription);
   if (subscription && CREDENTIAL_CONTEXT_ID.test(subscription))
     (snapshot as SubscriptionStampedQuota)[SUBSCRIPTION_IDENTITY] =
@@ -1332,6 +1335,38 @@ function normalizeCachedCredits(
     unit,
     ...(balances ? { balances } : {}),
   };
+}
+
+function normalizeCachedResetBank(
+  raw: unknown,
+): ProviderQuota["resetBank"] | undefined {
+  const data = objectValue(raw);
+  const available = numberValue(data?.available);
+  if (
+    available === undefined ||
+    !Number.isSafeInteger(available) ||
+    available < 0
+  )
+    return undefined;
+  const credits = Array.isArray(data?.credits)
+    ? data.credits.flatMap((entry) => {
+        const credit = objectValue(entry);
+        const id = stringValue(credit?.id);
+        if (!credit || !id) return [];
+        const type = stringValue(credit.type);
+        const title = stringValue(credit.title);
+        const expiresAt = stringValue(credit.expiresAt);
+        return [
+          {
+            id,
+            ...(type ? { type } : {}),
+            ...(title ? { title } : {}),
+            ...(expiresAt ? { expiresAt } : {}),
+          },
+        ];
+      })
+    : [];
+  return credits.length > 0 ? { available, credits } : { available };
 }
 
 function normalizeCachedJobs(raw: unknown): ProviderQuota["jobs"] | undefined {

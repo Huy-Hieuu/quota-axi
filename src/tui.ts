@@ -523,6 +523,29 @@ function buildLiveCard(
     }
   }
 
+  const bank = provider.resetBank;
+  if (bank && bank.available > 0) {
+    const next = bank.credits?.[0]?.expiresAt;
+    const expiry = next
+      ? ` · next expires in ${formatCountdown((Date.parse(next) - generatedAtMs) / 1000) || next}`
+      : "";
+    lines.push(interior([], border));
+    lines.push(
+      interior(
+        [
+          {
+            text: truncate(
+              `   resets banked ${bank.available}${expiry}`,
+              CARD_INTERIOR - 1,
+            ),
+            style: "dim",
+          },
+        ],
+        border,
+      ),
+    );
+  }
+
   for (const note of cardNotes(provider, generatedAtMs)) {
     lines.push(
       interior(

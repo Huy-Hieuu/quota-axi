@@ -98,7 +98,7 @@ export function renderQuotaToon(
             (provider) => !omit.has(provider.provider),
           ),
         };
-  const { quota, exhaustion, attention } = quotaBlocks(shown);
+  const { quota, exhaustion, attention } = quotaBlocks(shown, full);
   const blocks = [
     encode({
       bin: collapseHome(binPath),
@@ -121,7 +121,7 @@ export function renderQuotaToon(
  * once, in `quota[]` or `attention[]`, and never in metric order. Default
  * TOON omission of not-set-up providers happens before this runs.
  */
-function quotaBlocks(response: QuotaAxiResponse): ProviderBlocks {
+function quotaBlocks(response: QuotaAxiResponse, full = false): ProviderBlocks {
   const blocks: ProviderBlocks = { quota: [], exhaustion: [], attention: [] };
   for (const provider of response.providers) {
     const scopes = provider.quotaSemantics?.effectiveAvailability ?? [];
@@ -162,6 +162,7 @@ function quotaBlocks(response: QuotaAxiResponse): ProviderBlocks {
     );
     blocks.attention.push(...shareRows(provider));
     blocks.attention.push(...jobRows(provider));
+    blocks.attention.push(...resetBankRows(provider, full));
     blocks.attention.push(...scopeAttention);
   }
   return blocks;
@@ -245,6 +246,37 @@ function jobRows(provider: ProviderQuota): AttentionRow[] {
       kind: "jobs",
       detail: `sampled ${jobs.sampled}${DETAIL_SEPARATOR}completed ${jobs.completed}${DETAIL_SEPARATOR}failed ${jobs.failed}${DETAIL_SEPARATOR}other ${jobs.other}`,
       remedy: NONE,
+    },
+  ];
+}
+
+/**
+ * The banked resets a vendor reports. An empty bank earns a row only in
+ * `--full`; the remedy is the explicit redeem command, never run for the user.
+ */
+function resetBankRows(provider: ProviderQuota, full: boolean): AttentionRow[] {
+  const bank = provider.resetBank;
+  if (!bank || (bank.available === 0 && !full)) return [];
+  const credits = (bank.credits ?? []).map((credit) =>
+    [credit.type ?? credit.id, `expires ${credit.expiresAt ?? UNKNOWN}`].join(
+      " ",
+    ),
+  );
+  const account = provider.accountKey
+    ? ` --account ${provider.accountKey}`
+    : "";
+  return [
+    {
+      ...providerColumns(provider),
+      scope: "all",
+      kind: "reset_bank",
+      detail: [`available ${bank.available}`, ...credits].join(
+        DETAIL_SEPARATOR,
+      ),
+      remedy:
+        bank.available > 0
+          ? `quota-axi reset ${provider.provider}${account}`
+          : NONE,
     },
   ];
 }
