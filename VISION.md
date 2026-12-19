@@ -14,7 +14,9 @@ The primary flow is unattended, so anything that needs a human present is kept o
 ## It reports, the caller decides
 
 quota-axi publishes figures, and the consumer decides what to do with them.
-It never proxies a request, never intercepts traffic, and never mutates provider state to change the quota it reports.
+It never proxies a request and never intercepts traffic.
+Reading is strictly read-only toward quota: no report, read command, or `--tui` refresh redeems, spends, or resets anything to change the quota it reports.
+The one state change allowed is the explicit `reset` command, which redeems a banked limit reset only after showing what it would spend and getting the user's confirmation; it never runs on its own.
 A derived comparative signal is welcome when it is computed only from figures already reported, is documented, and is deterministic; `spendPriority` and `models --sort runway` ship on exactly those terms.
 An opt-in surface that names a best scope is allowed on the same terms, because the alternative is every consumer reimplementing that comparison with worse handling of unknowns.
 The default report stays in declaration order and carries no preference, so no column reads as a ranking the caller did not ask for.
@@ -77,4 +79,4 @@ Adapter behavior is clean-room from a vendor's own observable behavior, and thir
 The repo holds itself to the standard it asks of contributors, with no exemption for the contributions it most wants: every human pull request goes through the no-mistakes pipeline, generated files are regenerated rather than hand-edited, and tests exercise the published interface rather than the source text.
 
 A change aligns when it makes a real quota fact readable that was previously unreadable or wrong, keeps every existing path working, and leaves the decision with the caller.
-A change should be resisted when it publishes a number no provider supports, holds a boundary at the cost of a false report, spends the quota it is measuring without the documented explicit opt-in, mints or rotates a credential quota-axi does not own, or grows the surface into a product this is not.
+A change should be resisted when it publishes a number no provider supports, holds a boundary at the cost of a false report, spends the quota it is measuring without the documented explicit opt-in, changes provider state outside the confirmed `reset` command, mints or rotates a credential quota-axi does not own, or grows the surface into a product this is not.

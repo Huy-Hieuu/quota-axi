@@ -370,6 +370,11 @@ export type ProviderQuota = {
     }[];
   };
   /**
+   * Banked limit resets the vendor reports for this account, read-only.
+   * Present only when the vendor's usage response carries the bank.
+   */
+  resetBank?: ResetBank;
+  /**
    * PHI-safe job-outcome sample from a vendor list command. Counts only;
    * never prompts, URLs, ids, or account identity. Restored on cache reuse
    * the same way `credits` is; absent when the snapshot carried none.
@@ -417,6 +422,26 @@ export type ProviderQuota = {
    * Applied at serialization from `providerPresence`, never by an adapter.
    */
   notSetUp?: true;
+};
+
+/** One redeemable banked limit reset, as the vendor lists it. */
+export type ResetCredit = {
+  /** Opaque vendor credit id; `quota-axi reset --credit` takes it. */
+  id: string;
+  /** Vendor reset family, such as `codex_rate_limits`. */
+  type?: string;
+  title?: string;
+  expiresAt?: string;
+};
+
+export type ResetBank = {
+  /** The vendor's count of resets redeemable now. */
+  available: number;
+  /**
+   * Redeemable credits, soonest expiry first and undated last. Listed only
+   * when `available` is above zero and the vendor's list route answered.
+   */
+  credits?: ResetCredit[];
 };
 
 export type QuotaAxiResponse = {

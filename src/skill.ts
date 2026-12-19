@@ -72,7 +72,9 @@ ${yamlStringList(HERMES_TAGS, "      ")}
 # quota-axi
 
 Report local Claude, Codex, Cursor, GitHub Copilot, Grok, Kimi, Z.AI, Alibaba, OpenCode Go, Antigravity, Command Code, MiniMax, MiMo, DeepSeek, OpenRouter, ElevenLabs, Devin, Muse, and Higgsfield quota windows.
-quota-axi is data only: it never routes, recommends, ranks, or mints credentials. When the same stored
+quota-axi is data only: it never routes, recommends, ranks, or mints credentials. Reading never changes
+provider state; only the explicit, user-confirmed \`quota-axi reset\` command redeems a banked limit
+reset, so never run it unless the user asks. When the same stored
 access token is expired, refreshable, and definitively rejected, it may delegate renewal to the vendor's
 own CLI and re-read the result.
 

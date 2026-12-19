@@ -15,6 +15,7 @@ import {
   codexListedHomes,
 } from "../lib/codex-home.js";
 import { providerFetch } from "../lib/http.js";
+import { fetchResetCreditList, resetBankSummary } from "./codex-reset.js";
 import { findCommandPath, terminateChild } from "../lib/process.js";
 import { redactSecret } from "../lib/secret.js";
 import {
@@ -113,6 +114,7 @@ type NormalizedCodexQuota = {
   account?: ProviderQuota["account"];
   windows: QuotaWindow[];
   credits?: ProviderQuota["credits"];
+  resetBank?: ProviderQuota["resetBank"];
   refreshedAt: string;
 };
 
@@ -159,6 +161,62 @@ export async function fetchQuota(
 }
 
 const CODEX_HOME_ACCOUNT_KEY = "codex-home";
+
+/** A Codex lane's stored login, for the explicit `quota-axi reset codex`. */
+export type CodexResetLane = {
+  accountKey: string;
+  credentials: CodexCredentials;
+};
+
+/**
+ * The stored logins a reset may act for, keyed like the report's lanes: the
+ * selected Codex home, each Pi entry, then each listed home. One account
+ * stored in several places is one lane, kept at its first key. Local stores
+ * only; nothing is sent and nothing is refreshed.
+ */
+export async function codexResetLanes(
+  dependencies: CodexDependencies = defaultCodexDependencies,
+): Promise<CodexResetLane[]> {
+  const stored: CodexResetLane[] = [];
+  const native = readCredentialState();
+  if (native.status === "available" || native.status === "expired")
+    stored.push({
+      accountKey: CODEX_HOME_ACCOUNT_KEY,
+      credentials: native.credentials,
+    });
+  for (const providerId of await listPiCodexProviderIds(dependencies)) {
+    const resolution = await resolvePiEntry(dependencies, providerId);
+    if (
+      (resolution.status === "available" || resolution.status === "expired") &&
+      resolution.credentials
+    )
+      stored.push({
+        accountKey: providerId,
+        credentials: resolution.credentials,
+      });
+  }
+  const listed = codexListedHomes();
+  if (listed) {
+    for (const { path, identity } of listedCodexHomes(
+      listed.dirs,
+      selectedCodexHome(),
+    )) {
+      const state = readCredentialState(join(path, "auth.json"));
+      if (state.status === "available" || state.status === "expired")
+        stored.push({
+          accountKey: codexHomeAccountKey(identity),
+          credentials: state.credentials,
+        });
+    }
+  }
+  const seen = new Set<string>();
+  return stored.filter(({ credentials: { accountId } }) => {
+    if (accountId === undefined) return true;
+    if (seen.has(accountId)) return false;
+    seen.add(accountId);
+    return true;
+  });
+}
 
 /**
  * The credential key a credential source belongs to: the native store and
@@ -950,7 +1008,10 @@ async function attemptCodexCandidate(
   try {
     return {
       kind: "quota",
-      result: await fetchOauthUsage(candidate.credentials),
+      result: await withListedResetCredits(
+        await fetchCodexUsage(candidate.credentials),
+        candidate.credentials,
+      ),
     };
   } catch (error) {
     const message = credentialSafeErrorMessage(
@@ -1012,6 +1073,7 @@ function codexSuccessReport(
     account: quota.account,
     windows: quota.windows,
     credits: quota.credits,
+    ...(quota.resetBank ? { resetBank: quota.resetBank } : {}),
     refreshedAt: quota.refreshedAt,
     sourcesTried: sourceNames(attempts),
     attempts,
@@ -1256,15 +1318,9 @@ function piInspectionSource(
   };
 }
 
-export function normalizeCodexUsage(raw: unknown):
-  | {
-      plan?: string;
-      account?: ProviderQuota["account"];
-      windows: QuotaWindow[];
-      credits?: ProviderQuota["credits"];
-      refreshedAt: string;
-    }
-  | undefined {
+export function normalizeCodexUsage(
+  raw: unknown,
+): NormalizedCodexQuota | undefined {
   // Both the direct ChatGPT backend calls and the codex app-server RPC
   // describe the same rate-limit concepts, but the RPC surface uses
   // camelCase field names while the HTTP backend uses snake_case; both
@@ -1298,6 +1354,7 @@ export function normalizeCodexUsage(raw: unknown):
 
   if (windows.length === 0) return undefined;
 
+  const resetBank = resetBankSummary(data);
   return {
     plan: stringValue(data.plan_type) ?? stringValue(data.planType),
     account: {
@@ -1306,6 +1363,7 @@ export function normalizeCodexUsage(raw: unknown):
     },
     windows,
     credits: normalizeCredits(data.credits ?? rateLimit?.credits),
+    ...(resetBank ? { resetBank } : {}),
     refreshedAt: nowIso(),
   };
 }
@@ -1724,13 +1782,10 @@ function extractCredentialState(
   };
 }
 
-async function fetchOauthUsage(credentials: CodexCredentials): Promise<{
-  plan?: string;
-  account?: ProviderQuota["account"];
-  windows: QuotaWindow[];
-  credits?: ProviderQuota["credits"];
-  refreshedAt: string;
-}> {
+/** One read of the usage endpoint for one stored login; never lists credits. */
+export async function fetchCodexUsage(
+  credentials: CodexCredentials,
+): Promise<NormalizedCodexQuota> {
   let rejected = false;
   let lastError: unknown;
   for (const endpoint of ENDPOINTS) {
@@ -1774,13 +1829,27 @@ async function fetchOauthUsage(credentials: CodexCredentials): Promise<{
   throw new Error("Codex quota unavailable");
 }
 
-async function probeCodexCli(): Promise<{
-  plan?: string;
-  account?: ProviderQuota["account"];
-  windows: QuotaWindow[];
-  credits?: ProviderQuota["credits"];
-  refreshedAt: string;
-}> {
+/**
+ * The list route is asked only when the usage response says a reset is
+ * banked, so an empty bank costs no extra request. A list that fails leaves
+ * the vendor's count standing without credit details.
+ */
+async function withListedResetCredits(
+  quota: NormalizedCodexQuota,
+  credentials: CodexCredentials,
+): Promise<NormalizedCodexQuota> {
+  if (!quota.resetBank || quota.resetBank.available === 0) return quota;
+  try {
+    const list = await fetchResetCreditList(credentials);
+    return list.credits.length > 0
+      ? { ...quota, resetBank: { ...quota.resetBank, credits: list.credits } }
+      : quota;
+  } catch {
+    return quota;
+  }
+}
+
+async function probeCodexCli(): Promise<NormalizedCodexQuota> {
   const binary = await resolveCodexBinary();
   if (binary.status === "missing") {
     throw new CodexCliUnavailableError(codexBinaryErrorMessage(binary));
